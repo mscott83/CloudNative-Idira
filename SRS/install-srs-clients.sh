@@ -34,7 +34,7 @@ set -o pipefail
 # its own function definitions (declare -f) to "sudo bash", so anything
 # defined outside a function would be lost.
 load_config() {
-    SCRIPT_VERSION='1.2.0'
+    SCRIPT_VERSION='1.2.1'
     SCRIPT_URL='https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh'
 
     # ---------------------------------------------------------------------------
@@ -220,6 +220,19 @@ prompt() {
 }
 
 interactive_select() {
+    # Under 'curl ... | sudo bash' the menu would have to be read through sudo's
+    # pseudo-terminal, which hangs with some sudo versions (e.g. sudo-rs, the
+    # default on Ubuntu 25.10+). Refuse up front rather than hang.
+    if [[ $EUID -eq 0 && -n "${SUDO_USER:-}" && ! -t 0 ]]; then
+        die "The interactive menu can't be used with 'curl ... | sudo bash'. Either run it
+without sudo (it will ask for your password when needed):
+
+    curl -fsSL ${SCRIPT_URL} | bash
+
+or keep sudo and choose the clients up front:
+
+    curl -fsSL ${SCRIPT_URL} | sudo bash -s -- --clients oracle"
+    fi
     have_tty || die "No terminal available for the interactive menu. Pass --clients (or SRS_CLIENTS) instead."
 
     local available=() id i reply choice
@@ -413,7 +426,9 @@ pkg_install() {
 # Returns 0 if the named package is installable from the configured repos.
 pkg_available() {
     case "$PKG_MGR" in
-        apt)    apt-cache show "$1" >/dev/null 2>&1 ;;
+        # 'apt-cache show' succeeds for packages that are only referenced by
+        # others (e.g. libaio1 on Ubuntu 24.04+), so require a real candidate.
+        apt)    [[ "$(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ {print $2}')" =~ ^[^\(] ]] ;;
         dnf)    dnf info -q "$1" >/dev/null 2>&1 ;;
         yum)    yum info -q "$1" >/dev/null 2>&1 ;;
         zypper) zypper --non-interactive info "$1" 2>/dev/null | grep -q '^Name' ;;
