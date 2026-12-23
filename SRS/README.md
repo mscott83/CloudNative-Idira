@@ -48,22 +48,26 @@ Works with Windows PowerShell 5.1 and PowerShell 7+.
 
 ### Linux
 
+Run as your **normal user** (not with `sudo`). The script asks for your sudo password once you've made your choices.
+
 ```bash
 # Interactive menu
-sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh)"
+curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | bash
 
 # Non-interactive
-curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | sudo bash -s -- --clients oracle --yes
+curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | bash -s -- --clients oracle --yes
 
 # Non-interactive, using environment variables instead of flags
-curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | sudo SRS_CLIENTS=oracle SRS_ASSUME_YES=true bash
+curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | SRS_CLIENTS=oracle SRS_ASSUME_YES=true bash
 ```
 
-Options: `--clients <id[,id]>`, `--all`, `--list`, `--yes`, `--force`, `--oracle-root <dir>` (default `/opt/oracle`), `--version`. Run with `--help` for details.
+Options: `--clients <id[,id]>`, `--all`, `--list`, `--yes`, `--force`, `--oracle-root <dir>` (default `/opt/oracle`), `--no-sudo`, `--version`. Run with `--help` for details.
 
 Requires an x86_64 host with `apt`, `dnf`, `yum` or `zypper` (Debian/Ubuntu, RHEL and its derivatives, SLES).
 
-For the interactive menu, use `sudo bash -c "$(curl ...)"` rather than `curl ... | sudo bash`. When the script arrives on stdin, your keystrokes have to be relayed to it through sudo's pseudo-terminal. Some sudo versions, notably `sudo-rs` (the default on Ubuntu 25.10 and later), don't relay them, and the menu appears to hang after you make a choice. If the script gets no input for 30 seconds it prints this advice. Piping into `sudo bash` is fine when you pass `--clients`, because nothing needs to be typed. With no terminal available at all (for example in cloud-init), pass `--clients` or `SRS_CLIENTS`.
+**Why not `curl ... | sudo bash`?** Under sudo, the menu's keyboard input has to pass through sudo's pseudo-terminal. Some sudo versions, notably `sudo-rs` (the default on Ubuntu 25.10 and later), never deliver it, so the menu hangs after you make a choice. So the menu runs as your normal user, and the script then re-runs itself as root with `sudo`, passing your choices as flags. The root phase never needs typed input.
+
+Running directly as root also works (for example from cloud-init or an existing root shell). With no terminal available, pass `--clients` or `SRS_CLIENTS`.
 
 Both scripts are safe to re-run. Components that are already installed are skipped unless you pass `--force` / `-Force`.
 

@@ -6,19 +6,19 @@
 # Secrets Rotation Service (SRS) needs in order to rotate database
 # credentials from a Linux SRS (Connector) server.
 #
-# Run on the SRS server itself, as root. Can be run from a local copy or
-# straight from curl:
+# Run on the SRS server itself. Can be run from a local copy or straight from
+# curl. Run it as your normal user; it asks for sudo when it needs root:
 #
 #   # Interactive menu
-#   sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh)"
+#   curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | bash
 #
 #   # Non-interactive
-#   curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | sudo bash -s -- --clients oracle --yes
+#   curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | bash -s -- --clients oracle --yes
 #
-# For the interactive menu, prefer 'sudo bash -c "$(curl ...)"' over
-# 'curl ... | sudo bash'. When the script arrives on stdin, keystrokes have to
-# be relayed to /dev/tty through sudo's pseudo-terminal, which some sudo
-# versions (notably sudo-rs, the default on Ubuntu 25.10+) fail to do.
+# Why not 'curl ... | sudo bash'? The menu would then be read through sudo's
+# pseudo-terminal, and some sudo versions (notably sudo-rs, the default on
+# Ubuntu 25.10+) never deliver the keystrokes, so the menu hangs. Instead the
+# menu runs unprivileged and only the (non-interactive) install runs as root.
 #
 # Run with --help for all options.
 #
@@ -29,75 +29,89 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-SCRIPT_VERSION='1.1.0'
-SCRIPT_URL='https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh'
+# All configuration and global state lives in load_config, not at the top
+# level. When the script needs root it re-runs itself under sudo by piping
+# its own function definitions (declare -f) to "sudo bash", so anything
+# defined outside a function would be lost.
+load_config() {
+    SCRIPT_VERSION='1.2.0'
+    SCRIPT_URL='https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh'
 
-# ---------------------------------------------------------------------------
-# Client catalogue
-#
-# To add a client: add its id to CLIENT_IDS, fill in CLIENT_NAME and
-# CLIENT_STATUS, and write an install_<id> function. Only clients with a
-# status of "available" can be selected.
-# ---------------------------------------------------------------------------
-CLIENT_IDS=(oracle mssql mysql mariadb postgresql db2 mongodb)
+    # ---------------------------------------------------------------------------
+    # Client catalogue
+    #
+    # To add a client: add its id to CLIENT_IDS, fill in CLIENT_NAME and
+    # CLIENT_STATUS, and write an install_<id> function. Only clients with a
+    # status of "available" can be selected.
+    # ---------------------------------------------------------------------------
+    CLIENT_IDS=(oracle mssql mysql mariadb postgresql db2 mongodb)
 
-declare -A CLIENT_NAME=(
-    [oracle]='Oracle Database (Instant Client + ODBC driver)'
-    [mssql]='Microsoft SQL Server'
-    [mysql]='MySQL'
-    [mariadb]='MariaDB'
-    [postgresql]='PostgreSQL'
-    [db2]='IBM Db2'
-    [mongodb]='MongoDB'
-)
+    declare -gA CLIENT_NAME=(
+        [oracle]='Oracle Database (Instant Client + ODBC driver)'
+        [mssql]='Microsoft SQL Server'
+        [mysql]='MySQL'
+        [mariadb]='MariaDB'
+        [postgresql]='PostgreSQL'
+        [db2]='IBM Db2'
+        [mongodb]='MongoDB'
+    )
 
-declare -A CLIENT_STATUS=(
-    [oracle]='available'
-    [mssql]='planned'
-    [mysql]='planned'
-    [mariadb]='planned'
-    [postgresql]='planned'
-    [db2]='planned'
-    [mongodb]='planned'
-)
+    declare -gA CLIENT_STATUS=(
+        [oracle]='available'
+        [mssql]='planned'
+        [mysql]='planned'
+        [mariadb]='planned'
+        [postgresql]='planned'
+        [db2]='planned'
+        [mongodb]='planned'
+    )
 
-# ---------------------------------------------------------------------------
-# Oracle Instant Client (Linux x86-64)
-#
-# Pinned to a specific 21c release with SHA256 checksums taken from
-# https://www.oracle.com/database/technologies/instant-client/linux-x86-64-downloads.html
-# To move to a newer 21.x release, update the version, URLs and checksums.
-# ---------------------------------------------------------------------------
-ORACLE_IC_VERSION='21.24.0.0.0'
-ORACLE_IC_DIRNAME='instantclient_21_24'
-ORACLE_IC_BASE_URL='https://download.oracle.com/otn_software/linux/instantclient/2124000'
-ORACLE_IC_BASIC_ZIP='instantclient-basic-linux.x64-21.24.0.0.0dbru.zip'
-ORACLE_IC_BASIC_SHA256='e384447b08e8242b80b3f225703312e66c8fd522e1450c93f774b9545744d87e'
-ORACLE_IC_ODBC_ZIP='instantclient-odbc-linux.x64-21.24.0.0.0dbru.zip'
-ORACLE_IC_ODBC_SHA256='cd519ef276de540d652672fbe52f6edb62b8eb625e4d1755ed9a8a1e87cd98fc'
-ORACLE_IC_ODBC_LIB='libsqora.so.21.1'
-# Mirrors the name odbc_install.exe registers on Windows, so the same
-# connection string driver name can be used on Windows and Linux Connectors.
-ORACLE_ODBC_DRIVER_NAME="Oracle in ${ORACLE_IC_DIRNAME}"
+    # ---------------------------------------------------------------------------
+    # Oracle Instant Client (Linux x86-64)
+    #
+    # Pinned to a specific 21c release with SHA256 checksums taken from
+    # https://www.oracle.com/database/technologies/instant-client/linux-x86-64-downloads.html
+    # To move to a newer 21.x release, update the version, URLs and checksums.
+    # ---------------------------------------------------------------------------
+    ORACLE_IC_VERSION='21.24.0.0.0'
+    ORACLE_IC_DIRNAME='instantclient_21_24'
+    ORACLE_IC_BASE_URL='https://download.oracle.com/otn_software/linux/instantclient/2124000'
+    ORACLE_IC_BASIC_ZIP='instantclient-basic-linux.x64-21.24.0.0.0dbru.zip'
+    ORACLE_IC_BASIC_SHA256='e384447b08e8242b80b3f225703312e66c8fd522e1450c93f774b9545744d87e'
+    ORACLE_IC_ODBC_ZIP='instantclient-odbc-linux.x64-21.24.0.0.0dbru.zip'
+    ORACLE_IC_ODBC_SHA256='cd519ef276de540d652672fbe52f6edb62b8eb625e4d1755ed9a8a1e87cd98fc'
+    ORACLE_IC_ODBC_LIB='libsqora.so.21.1'
+    # Mirrors the name odbc_install.exe registers on Windows, so the same
+    # connection string driver name can be used on Windows and Linux Connectors.
+    ORACLE_ODBC_DRIVER_NAME="Oracle in ${ORACLE_IC_DIRNAME}"
 
-# ---------------------------------------------------------------------------
-# Defaults (overridable by flags or environment variables)
-# ---------------------------------------------------------------------------
-ORACLE_INSTALL_ROOT="${SRS_ORACLE_ROOT:-/opt/oracle}"
-SELECTED_CLIENTS="${SRS_CLIENTS:-}"
-ASSUME_YES="${SRS_ASSUME_YES:-false}"
-FORCE=false
-WORK_DIR=''
-PKG_MGR=''
+    # ---------------------------------------------------------------------------
+    # Defaults (overridable by flags or environment variables)
+    # ---------------------------------------------------------------------------
+    ORACLE_INSTALL_ROOT="${SRS_ORACLE_ROOT:-/opt/oracle}"
+    SELECTED_CLIENTS="${SRS_CLIENTS:-}"
+    ASSUME_YES="${SRS_ASSUME_YES:-false}"
+    FORCE=false
+    WORK_DIR=''
+    PKG_MGR=''
 
-# ---------------------------------------------------------------------------
-# Output helpers
-# ---------------------------------------------------------------------------
-if [[ -t 1 ]]; then
-    C_RESET=$'\e[0m'; C_BOLD=$'\e[1m'; C_RED=$'\e[31m'; C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'; C_BLUE=$'\e[34m'
-else
-    C_RESET=''; C_BOLD=''; C_RED=''; C_GREEN=''; C_YELLOW=''; C_BLUE=''
-fi
+    # ---------------------------------------------------------------------------
+    # Output helpers
+    # ---------------------------------------------------------------------------
+    if [[ -t 1 ]]; then
+        C_RESET=$'\e[0m'; C_BOLD=$'\e[1m'; C_RED=$'\e[31m'; C_GREEN=$'\e[32m'; C_YELLOW=$'\e[33m'; C_BLUE=$'\e[34m'
+    else
+        C_RESET=''; C_BOLD=''; C_RED=''; C_GREEN=''; C_YELLOW=''; C_BLUE=''
+    fi
+
+    # Runtime state
+    PROMPT_HINT_SHOWN=false
+    APT_UPDATED=false
+    ELEVATED=false
+    NO_SUDO=false
+    APT_LOCK_TIMEOUT=900
+    APT_OPTS=(-q -o "DPkg::Lock::Timeout=${APT_LOCK_TIMEOUT}")
+}
 
 info()  { echo "${C_BLUE}==>${C_RESET} $*"; }
 ok()    { echo "${C_GREEN}  ✓${C_RESET} $*"; }
@@ -120,6 +134,7 @@ Options:
       --oracle-root DIR
                        Where to install Oracle Instant Client (default: /opt/oracle).
   -V, --version        Show the script version.
+      --no-sudo        Fail instead of elevating with sudo when not root.
   -h, --help           Show this help.
 
 Environment variables (handy when piping from curl):
@@ -127,10 +142,13 @@ Environment variables (handy when piping from curl):
   SRS_ASSUME_YES=true  Same as --yes.
   SRS_ORACLE_ROOT      Same as --oracle-root.
 
+Run as your normal user; the script elevates with sudo once you have made
+your choices. It can also be run directly as root.
+
 Examples:
-  sudo bash -c "\$(curl -fsSL <url>)"                         # interactive
-  curl -fsSL <url> | sudo bash -s -- --clients oracle --yes   # non-interactive
-  curl -fsSL <url> | sudo SRS_CLIENTS=oracle SRS_ASSUME_YES=true bash
+  curl -fsSL <url> | bash                                  # interactive
+  curl -fsSL <url> | bash -s -- --clients oracle --yes     # non-interactive
+  curl -fsSL <url> | SRS_CLIENTS=oracle SRS_ASSUME_YES=true bash
 EOF
 }
 
@@ -157,18 +175,19 @@ parse_args() {
             --oracle-root)  [[ $# -ge 2 ]] || die "$1 needs a value"; ORACLE_INSTALL_ROOT="$2"; shift 2 ;;
             --oracle-root=*) ORACLE_INSTALL_ROOT="${1#*=}"; shift ;;
             -V|--version)   echo "$SCRIPT_VERSION"; exit 0 ;;
+            --no-sudo)      NO_SUDO=true; shift ;;
+            --elevated)     ELEVATED=true; shift ;;   # internal: set by run_elevated
             -h|--help)      usage; exit 0 ;;
             *)              die "Unknown option: $1 (see --help)" ;;
         esac
     done
 }
 
-# Prompts read from stdin when it is a terminal (local copy, or
-# 'sudo bash -c "$(curl ...)"'). When the script itself arrives on stdin
-# ('curl ... | bash'), they read from the controlling terminal instead.
+# Prompts read from stdin when it is a terminal (running a local copy). When
+# the script itself arrives on stdin ('curl ... | bash'), they read from the
+# controlling terminal instead.
 have_tty() { [[ -t 0 ]] || { [[ -r /dev/tty ]] && { : < /dev/tty; } 2>/dev/null; }; }
 
-PROMPT_HINT_SHOWN=false
 prompt() {
     local message="$1" reply='' rest='' rc=0
     printf '%s' "$message" > /dev/tty
@@ -185,13 +204,10 @@ prompt() {
                     echo
                     echo "${C_YELLOW}  No input received yet.${C_RESET} If you typed a choice and pressed Enter, your"
                     echo "  keystrokes are not reaching the script. This happens with 'curl | sudo bash'"
-                    echo "  on some sudo versions (e.g. sudo-rs on Ubuntu 25.10+). Press Ctrl+C and run:"
+                    echo "  on some sudo versions (e.g. sudo-rs on Ubuntu 25.10+). Press Ctrl+Z, run"
+                    echo "  'kill %1', then run the script WITHOUT sudo (it elevates itself):"
                     echo
-                    echo "    sudo bash -c \"\$(curl -fsSL ${SCRIPT_URL})\""
-                    echo
-                    echo "  or pass your choice up front:"
-                    echo
-                    echo "    curl -fsSL ${SCRIPT_URL} | sudo bash -s -- --clients oracle"
+                    echo "    curl -fsSL ${SCRIPT_URL} | bash"
                     echo
                     printf '%s' "$message"
                 } > /dev/tty
@@ -284,8 +300,28 @@ confirm() {
 # ---------------------------------------------------------------------------
 # System helpers
 # ---------------------------------------------------------------------------
-require_root() {
-    [[ $EUID -eq 0 ]] || die "This script must be run as root, e.g.: sudo bash -c \"\$(curl -fsSL ${SCRIPT_URL})\""
+# Re-runs the install phase as root. All choices are passed as flags so the
+# root process never needs keyboard input. The script may have arrived on a
+# pipe, so there is no file to re-execute: rebuild it from the loaded
+# function definitions instead (all state is created by load_config).
+run_elevated() {
+    [[ "$ELEVATED" != 'true' ]] || die "Still not root after elevating with sudo."
+    [[ "$NO_SUDO" != 'true' ]] || die "This script must be run as root (--no-sudo was given)."
+    command -v sudo >/dev/null 2>&1 || die "Not running as root and sudo is not installed. Re-run as root."
+
+    local clients args rc=0
+    clients="$(IFS=,; echo "${RESOLVED_CLIENTS[*]}")"
+    args=(--elevated --yes --clients "$clients" --oracle-root "$ORACLE_INSTALL_ROOT")
+    if [[ "$FORCE" == 'true' ]]; then args+=(--force); fi
+
+    echo
+    info "Switching to root with sudo to install (you may be asked for your password)"
+    {
+        echo 'set -o errexit -o nounset -o pipefail'
+        declare -f
+        echo 'main "$@"'
+    } | sudo bash -s -- "${args[@]}" || rc=$?
+    exit "$rc"
 }
 
 detect_platform() {
@@ -320,8 +356,6 @@ detect_platform() {
 # who holds it) when given DPkg::Lock::Timeout; apt-get update needs a retry
 # loop for the package lists lock. Process-name checks are deliberately
 # avoided: Ubuntu always runs an idle 'unattended-upgrade-shutdown' daemon.
-APT_LOCK_TIMEOUT=900
-APT_OPTS=(-q -o "DPkg::Lock::Timeout=${APT_LOCK_TIMEOUT}")
 
 apt_update() {
     local waited=0 log
@@ -346,7 +380,6 @@ pkg_installed() {
     esac
 }
 
-APT_UPDATED=false
 pkg_refresh() {
     if [[ "$PKG_MGR" == 'apt' && "$APT_UPDATED" != 'true' ]]; then
         info "Updating package lists (apt-get update)"
@@ -544,25 +577,32 @@ EOF
 # Main
 # ---------------------------------------------------------------------------
 main() {
+    load_config
     parse_args "$@"
 
-    echo "${C_BOLD}Idira SRS database client installer (Linux) v${SCRIPT_VERSION}${C_RESET}"
-
-    require_root
-    detect_platform
-
-    [[ -n "$SELECTED_CLIENTS" ]] || interactive_select
-    resolve_clients
-    ok "Selected: ${RESOLVED_CLIENTS[*]}"
-
-    echo
-    info "The following clients will be installed:"
     local id
-    for id in "${RESOLVED_CLIENTS[@]}"; do
-        echo "     - ${CLIENT_NAME[$id]}"
-    done
-    echo "  By continuing you accept the licence terms of each vendor's client software."
-    confirm
+    if [[ "$ELEVATED" == 'true' ]]; then
+        echo "${C_BOLD}Running installation as root${C_RESET}"
+        detect_platform
+        resolve_clients
+    else
+        echo "${C_BOLD}Idira SRS database client installer (Linux) v${SCRIPT_VERSION}${C_RESET}"
+        detect_platform
+
+        [[ -n "$SELECTED_CLIENTS" ]] || interactive_select
+        resolve_clients
+        ok "Selected: ${RESOLVED_CLIENTS[*]}"
+
+        echo
+        info "The following clients will be installed:"
+        for id in "${RESOLVED_CLIENTS[@]}"; do
+            echo "     - ${CLIENT_NAME[$id]}"
+        done
+        echo "  By continuing you accept the licence terms of each vendor's client software."
+        confirm
+
+        [[ $EUID -eq 0 ]] || run_elevated
+    fi
 
     ensure_base_tools
     make_work_dir
