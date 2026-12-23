@@ -51,7 +51,7 @@ param(
 # truncated download can never execute a partial script. The script never calls
 # 'exit', because under 'irm | iex' that would close the user's session.
 
-$ScriptVersion = '1.0.0'
+$ScriptVersion = '1.1.0'
 
 # ---------------------------------------------------------------------------
 # Client catalogue

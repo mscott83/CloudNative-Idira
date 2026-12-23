@@ -7,11 +7,18 @@
 # credentials from a Linux SRS (Connector) server.
 #
 # Run on the SRS server itself, as root. Can be run from a local copy or
-# piped straight from curl:
+# straight from curl:
 #
-#   curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | sudo bash
-#   curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | sudo bash -s -- --clients oracle
-#   curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | sudo SRS_CLIENTS=oracle bash
+#   # Interactive menu
+#   sudo bash -c "$(curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh)"
+#
+#   # Non-interactive
+#   curl -fsSL https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh | sudo bash -s -- --clients oracle --yes
+#
+# For the interactive menu, prefer 'sudo bash -c "$(curl ...)"' over
+# 'curl ... | sudo bash'. When the script arrives on stdin, keystrokes have to
+# be relayed to /dev/tty through sudo's pseudo-terminal, which some sudo
+# versions (notably sudo-rs, the default on Ubuntu 25.10+) fail to do.
 #
 # Run with --help for all options.
 #
@@ -22,7 +29,8 @@ set -o errexit
 set -o nounset
 set -o pipefail
 
-SCRIPT_VERSION='1.0.0'
+SCRIPT_VERSION='1.1.0'
+SCRIPT_URL='https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh'
 
 # ---------------------------------------------------------------------------
 # Client catalogue
@@ -111,6 +119,7 @@ Options:
   -f, --force          Re-download and reinstall even if already present.
       --oracle-root DIR
                        Where to install Oracle Instant Client (default: /opt/oracle).
+  -V, --version        Show the script version.
   -h, --help           Show this help.
 
 Environment variables (handy when piping from curl):
@@ -119,9 +128,9 @@ Environment variables (handy when piping from curl):
   SRS_ORACLE_ROOT      Same as --oracle-root.
 
 Examples:
-  curl -fsSL <url> | sudo bash
-  curl -fsSL <url> | sudo bash -s -- --clients oracle --yes
-  curl -fsSL <url> | sudo SRS_CLIENTS=oracle bash
+  sudo bash -c "\$(curl -fsSL <url>)"                         # interactive
+  curl -fsSL <url> | sudo bash -s -- --clients oracle --yes   # non-interactive
+  curl -fsSL <url> | sudo SRS_CLIENTS=oracle SRS_ASSUME_YES=true bash
 EOF
 }
 
@@ -147,20 +156,50 @@ parse_args() {
             -f|--force)     FORCE=true; shift ;;
             --oracle-root)  [[ $# -ge 2 ]] || die "$1 needs a value"; ORACLE_INSTALL_ROOT="$2"; shift 2 ;;
             --oracle-root=*) ORACLE_INSTALL_ROOT="${1#*=}"; shift ;;
+            -V|--version)   echo "$SCRIPT_VERSION"; exit 0 ;;
             -h|--help)      usage; exit 0 ;;
             *)              die "Unknown option: $1 (see --help)" ;;
         esac
     done
 }
 
-# When piped from curl, stdin is the script itself, so prompts must read from
-# the controlling terminal instead.
-have_tty() { [[ -r /dev/tty ]] && { : < /dev/tty; } 2>/dev/null; }
+# Prompts read from stdin when it is a terminal (local copy, or
+# 'sudo bash -c "$(curl ...)"'). When the script itself arrives on stdin
+# ('curl ... | bash'), they read from the controlling terminal instead.
+have_tty() { [[ -t 0 ]] || { [[ -r /dev/tty ]] && { : < /dev/tty; } 2>/dev/null; }; }
 
+PROMPT_HINT_SHOWN=false
 prompt() {
-    local message="$1" reply
+    local message="$1" reply='' rest='' rc=0
     printf '%s' "$message" > /dev/tty
-    IFS= read -r reply < /dev/tty || reply=''
+    if [[ -t 0 ]]; then
+        IFS= read -r reply || reply=''
+    else
+        IFS= read -r -t 30 reply < /dev/tty || rc=$?
+        if (( rc > 128 )); then
+            # Timed out. Under 'curl | sudo bash' some sudo versions never relay
+            # keystrokes to /dev/tty, so say how to work around it, then keep waiting.
+            if [[ "$PROMPT_HINT_SHOWN" != 'true' ]]; then
+                PROMPT_HINT_SHOWN=true
+                {
+                    echo
+                    echo "${C_YELLOW}  No input received yet.${C_RESET} If you typed a choice and pressed Enter, your"
+                    echo "  keystrokes are not reaching the script. This happens with 'curl | sudo bash'"
+                    echo "  on some sudo versions (e.g. sudo-rs on Ubuntu 25.10+). Press Ctrl+C and run:"
+                    echo
+                    echo "    sudo bash -c \"\$(curl -fsSL ${SCRIPT_URL})\""
+                    echo
+                    echo "  or pass your choice up front:"
+                    echo
+                    echo "    curl -fsSL ${SCRIPT_URL} | sudo bash -s -- --clients oracle"
+                    echo
+                    printf '%s' "$message"
+                } > /dev/tty
+            fi
+            IFS= read -r rest < /dev/tty || rest=''
+            reply+="$rest"
+        fi
+    fi
     printf '%s' "$reply"
 }
 
@@ -246,7 +285,7 @@ confirm() {
 # System helpers
 # ---------------------------------------------------------------------------
 require_root() {
-    [[ $EUID -eq 0 ]] || die "This script must be run as root (e.g. pipe it to 'sudo bash')."
+    [[ $EUID -eq 0 ]] || die "This script must be run as root, e.g.: sudo bash -c \"\$(curl -fsSL ${SCRIPT_URL})\""
 }
 
 detect_platform() {
@@ -514,6 +553,7 @@ main() {
 
     [[ -n "$SELECTED_CLIENTS" ]] || interactive_select
     resolve_clients
+    ok "Selected: ${RESOLVED_CLIENTS[*]}"
 
     echo
     info "The following clients will be installed:"
