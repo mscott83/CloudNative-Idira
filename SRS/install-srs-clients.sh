@@ -276,20 +276,65 @@ detect_platform() {
     info "Detected ${pretty} (${arch}), package manager: ${PKG_MGR}"
 }
 
+# On a freshly booted VM, unattended-upgrades / cloud-init often hold the apt
+# lock for several minutes. apt-get waits for the dpkg lock itself (and says
+# who holds it) when given DPkg::Lock::Timeout; apt-get update needs a retry
+# loop for the package lists lock. Process-name checks are deliberately
+# avoided: Ubuntu always runs an idle 'unattended-upgrade-shutdown' daemon.
+APT_LOCK_TIMEOUT=900
+APT_OPTS=(-q -o "DPkg::Lock::Timeout=${APT_LOCK_TIMEOUT}")
+
+apt_update() {
+    local waited=0 log
+    log="$(mktemp)"
+    until DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" update 2>&1 | tee "$log"; do
+        if ! grep -q 'Could not get lock' "$log"; then
+            rm -f "$log"
+            die "apt-get update failed."
+        fi
+        (( waited < APT_LOCK_TIMEOUT )) || { rm -f "$log"; die "Timed out after ${APT_LOCK_TIMEOUT}s waiting for the apt lock."; }
+        echo "  ... another package manager process holds the apt lock, retrying (${waited}s elapsed)"
+        sleep 10
+        waited=$((waited + 10))
+    done
+    rm -f "$log"
+}
+
+pkg_installed() {
+    case "$PKG_MGR" in
+        apt) dpkg-query -W -f='${Status}' "$1" 2>/dev/null | grep 'install ok installed' >/dev/null ;;
+        *)   rpm -q "$1" >/dev/null 2>&1 ;;
+    esac
+}
+
 APT_UPDATED=false
+pkg_refresh() {
+    if [[ "$PKG_MGR" == 'apt' && "$APT_UPDATED" != 'true' ]]; then
+        info "Updating package lists (apt-get update)"
+        apt_update
+        APT_UPDATED=true
+    fi
+}
+
 pkg_install() {
-    [[ $# -gt 0 ]] || return 0
+    local pkg missing=()
+    for pkg in "$@"; do
+        pkg_installed "$pkg" || missing+=("$pkg")
+    done
+    if [[ ${#missing[@]} -eq 0 ]]; then
+        ok "Already installed: $*"
+        return 0
+    fi
+
+    pkg_refresh
+    info "Installing packages: ${missing[*]}"
     case "$PKG_MGR" in
         apt)
-            if [[ "$APT_UPDATED" != 'true' ]]; then
-                DEBIAN_FRONTEND=noninteractive apt-get update -qq
-                APT_UPDATED=true
-            fi
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@" >/dev/null
+            DEBIAN_FRONTEND=noninteractive apt-get "${APT_OPTS[@]}" install -y "${missing[@]}"
             ;;
-        dnf)    dnf install -y -q "$@" ;;
-        yum)    yum install -y -q "$@" ;;
-        zypper) zypper --non-interactive --quiet install "$@" ;;
+        dnf)    dnf install -y "${missing[@]}" ;;
+        yum)    yum install -y "${missing[@]}" ;;
+        zypper) zypper --non-interactive install "${missing[@]}" ;;
     esac
 }
 
@@ -339,7 +384,12 @@ oracle_install_os_deps() {
         apt)
             # Ubuntu 24.04+ / Debian 13+ renamed libaio1 to libaio1t64.
             local aio='libaio1'
-            pkg_available libaio1 || aio='libaio1t64'
+            if ! pkg_installed libaio1 && ! pkg_installed libaio1t64; then
+                pkg_refresh   # apt-cache needs current package lists
+                pkg_available libaio1 || aio='libaio1t64'
+            elif pkg_installed libaio1t64; then
+                aio='libaio1t64'
+            fi
             pkg_install unixodbc "$aio"
             ;;
         dnf|yum)
@@ -427,7 +477,7 @@ install_oracle() {
         download "${ORACLE_IC_BASE_URL}/${ORACLE_IC_BASIC_ZIP}" "$basic" "$ORACLE_IC_BASIC_SHA256"
         download "${ORACLE_IC_BASE_URL}/${ORACLE_IC_ODBC_ZIP}"  "$odbc"  "$ORACLE_IC_ODBC_SHA256"
 
-        info "Extracting to ${ORACLE_INSTALL_ROOT}"
+        info "Extracting to ${ORACLE_INSTALL_ROOT} (this can take a minute)"
         mkdir -p "$ORACLE_INSTALL_ROOT"
         # Only extract the instantclient_* tree; skip the META-INF signing files.
         unzip -q -o "$basic" "${ORACLE_IC_DIRNAME}/*" -d "$ORACLE_INSTALL_ROOT"

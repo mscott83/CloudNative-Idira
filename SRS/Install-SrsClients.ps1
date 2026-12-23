@@ -195,10 +195,54 @@ function New-WorkDir {
     return $dir
 }
 
+# Streams a download to disk, printing a single updating progress line.
+# Invoke-WebRequest's own progress bar makes downloads crawl on Windows
+# PowerShell 5.1, and hiding it leaves no feedback for large files.
+function Save-UrlWithProgress([string]$Url, [string]$Destination) {
+    $request = [Net.HttpWebRequest]::Create($Url)
+    $request.UserAgent = "Idira-SRS-Client-Installer/$ScriptVersion"
+    $request.Timeout = 60000
+    $request.ReadWriteTimeout = 60000
+    $response = $request.GetResponse()
+    try {
+        $total = $response.ContentLength
+        $in = $response.GetResponseStream()
+        $out = [IO.File]::Create($Destination)
+        try {
+            $buffer = New-Object byte[] 262144
+            $done = 0L
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $lastShown = -1000
+            while (($read = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                $out.Write($buffer, 0, $read)
+                $done += $read
+                if ($timer.ElapsedMilliseconds - $lastShown -ge 500) {
+                    $lastShown = $timer.ElapsedMilliseconds
+                    $mb = $done / 1MB
+                    $rate = if ($timer.Elapsed.TotalSeconds -gt 0) { $mb / $timer.Elapsed.TotalSeconds } else { 0 }
+                    $line = if ($total -gt 0) {
+                        '    {0,3:N0}%  {1:N1} / {2:N1} MB  ({3:N1} MB/s)' -f ($done * 100 / $total), $mb, ($total / 1MB), $rate
+                    } else {
+                        '    {0:N1} MB  ({1:N1} MB/s)' -f $mb, $rate
+                    }
+                    Write-Host ("`r" + $line.PadRight(60)) -NoNewline
+                }
+            }
+            $summary = '    {0:N1} MB in {1:N0}s' -f ($done / 1MB), $timer.Elapsed.TotalSeconds
+            Write-Host ("`r" + $summary.PadRight(60))
+        } finally {
+            $out.Dispose()
+            $in.Dispose()
+        }
+    } finally {
+        $response.Dispose()
+    }
+}
+
 function Invoke-Download([string]$Url, [string]$Destination, [string]$Sha256) {
     Write-Step "Downloading $(Split-Path $Destination -Leaf)"
     try {
-        Invoke-WebRequest -Uri $Url -OutFile $Destination -UseBasicParsing
+        Save-UrlWithProgress -Url $Url -Destination $Destination
     } catch {
         throw "Download failed: $Url ($($_.Exception.Message))"
     }
@@ -260,7 +304,7 @@ function Install-VcRedistX86([string]$WorkDir) {
     }
     Write-Ok 'Signature verified (Microsoft Corporation)'
 
-    Write-Step 'Installing Visual C++ redistributable (x86)'
+    Write-Step 'Installing Visual C++ redistributable (x86) - this can take a minute'
     $p = Start-Process -FilePath $exe -ArgumentList '/install', '/quiet', '/norestart' -Wait -PassThru
     switch ($p.ExitCode) {
         0       { Write-Ok 'Installed' }
@@ -294,7 +338,7 @@ function Install-OracleClient([string]$WorkDir) {
         Invoke-Download -Url "$($Oracle.BaseUrl)/$($Oracle.BasicZip)" -Destination $basic -Sha256 $Oracle.BasicSha256
         Invoke-Download -Url "$($Oracle.BaseUrl)/$($Oracle.OdbcZip)"  -Destination $odbc  -Sha256 $Oracle.OdbcSha256
 
-        Write-Step "Extracting to $root"
+        Write-Step "Extracting to $root - this can take a minute"
         $staging = Join-Path $WorkDir 'oracle'
         Expand-Zip -ZipPath $basic -Destination $staging
         # The ODBC zip overlaps the basic zip's folder, so extract it separately and merge.
@@ -316,7 +360,7 @@ function Install-OracleClient([string]$WorkDir) {
     if ($registered -and ((Split-Path $registered -Parent).TrimEnd('\') -ieq $icDir.TrimEnd('\')) -and -not $Force) {
         Write-Ok "ODBC driver '$($Oracle.DriverName)' already registered"
     } else {
-        Write-Step "Registering ODBC driver '$($Oracle.DriverName)'"
+        Write-Step "Registering ODBC driver '$($Oracle.DriverName)' (odbc_install.exe)"
         $p = Start-Process -FilePath (Join-Path $icDir 'odbc_install.exe') -WorkingDirectory $icDir -Wait -PassThru -NoNewWindow
         # The registry is the source of truth; odbc_install.exe's exit code is not documented.
         $registered = Get-OracleOdbcDriverPath
