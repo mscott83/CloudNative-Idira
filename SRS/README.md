@@ -97,9 +97,28 @@ If you use `tnsnames.ora`, put it in the Instant Client's `network\admin` folder
 
 **Windows:** reboot the server after installing. Windows services only see changes to the machine `PATH` after a reboot, so until then the SRS service won't find the Oracle client. Test connections with the **32-bit** ODBC Data Source Administrator (`C:\Windows\SysWOW64\odbcad32.exe`).
 
-**Linux:** on distributions that ship only `libaio.so.1t64` (Ubuntu 24.04+, Debian 13+), the script adds a `libaio.so.1` link inside the Instant Client folder.
+**Linux:** on distributions that ship only `libaio.so.1t64` (Ubuntu 24.04+, Debian 13+), the script adds a `libaio.so.1` compatibility link next to it in the system library directory, as Oracle recommends.
 
 To move to a newer Instant Client release, update the version, URLs and SHA256 values in the Oracle section of each script. The values are on Oracle's [Windows 32-bit](https://www.oracle.com/database/technologies/instant-client/microsoft-windows-32-downloads.html) and [Linux x86-64](https://www.oracle.com/database/technologies/instant-client/linux-x86-64-downloads.html) download pages.
+
+## Testing
+
+[tests/run-container-tests.sh](tests/run-container-tests.sh) runs the Linux installer end to end in fresh containers, using Podman (or Docker with `ENGINE=docker`). The targets are Ubuntu 22.04/24.04/26.04, Rocky Linux 8/9, AlmaLinux 10 and openSUSE Leap 15.6/16.0. It also tests the non-root → sudo path on Ubuntu 26.04 (sudo-rs) and Rocky 9.
+
+For each target it:
+
+1. Installs with the real script.
+2. Checks the ODBC driver is registered.
+3. Checks every library dependency resolves without `LD_LIBRARY_PATH`.
+4. Loads the driver through unixODBC's `isql`, expecting an `ORA-` error because no database is listening.
+5. Re-runs the installer to confirm it is idempotent.
+
+```bash
+SRS/tests/run-container-tests.sh          # full matrix
+SRS/tests/run-container-tests.sh rocky    # only matching targets
+```
+
+Logs are written to `SRS/tests/logs/`. Run the matrix after changing the installer or adding a client.
 
 ## Adding a client
 

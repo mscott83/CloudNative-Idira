@@ -34,7 +34,7 @@ set -o pipefail
 # its own function definitions (declare -f) to "sudo bash", so anything
 # defined outside a function would be lost.
 load_config() {
-    SCRIPT_VERSION='1.2.1'
+    SCRIPT_VERSION='1.2.3'
     SCRIPT_URL='https://raw.githubusercontent.com/mscott83/CloudNative-Idira/main/SRS/install-srs-clients.sh'
 
     # ---------------------------------------------------------------------------
@@ -477,7 +477,8 @@ oracle_install_os_deps() {
             elif pkg_installed libaio1t64; then
                 aio='libaio1t64'
             fi
-            pkg_install unixodbc "$aio"
+            # The odbcinst CLI is a separate package from unixodbc on Debian/Ubuntu.
+            pkg_install unixodbc odbcinst "$aio"
             ;;
         dnf|yum)
             pkg_install unixODBC libaio
@@ -491,22 +492,29 @@ oracle_install_os_deps() {
 }
 
 # Instant Client links against libaio.so.1. Distros that moved to the 64-bit
-# time_t ABI only ship libaio.so.1t64, so provide a compat link inside the
-# Instant Client directory rather than touching system library paths.
+# time_t ABI (Ubuntu 24.04+, Debian 13+) only ship libaio.so.1t64. Following
+# Oracle's guidance, add a libaio.so.1 link next to it in the system library
+# directory. It must live there: the ldconfig cache is keyed by SONAME, so a
+# link in the Instant Client directory is never found, but the loader always
+# searches the system library directories.
 oracle_fix_libaio() {
-    local ic_dir="$1"
     # Avoid grep -q / awk exit here: with pipefail, an early-exiting reader
     # can SIGPIPE ldconfig and make the pipeline report failure.
     if ldconfig -p | grep 'libaio\.so\.1 ' >/dev/null; then
         return 0
     fi
-    local t64
+    local t64 link
     t64="$(ldconfig -p | awk '/libaio\.so\.1t64 / && !found {print $NF; found=1}')"
-    if [[ -n "$t64" ]]; then
-        ln -sf "$t64" "${ic_dir}/libaio.so.1"
-        ok "Linked ${ic_dir}/libaio.so.1 -> ${t64}"
+    if [[ -z "$t64" ]]; then
+        warn "Neither libaio.so.1 nor libaio.so.1t64 found; the Oracle client may fail to load."
+        return 0
+    fi
+    link="$(dirname "$t64")/libaio.so.1"
+    if [[ -e "$link" ]]; then
+        ok "libaio.so.1 compatibility link already present (${link})"
     else
-        warn "libaio.so.1 not found; the Oracle client may fail to load."
+        ln -s "$(basename "$t64")" "$link"
+        ok "Linked ${link} -> $(basename "$t64") (libaio t64 compatibility)"
     fi
 }
 
@@ -573,7 +581,7 @@ install_oracle() {
         ok "Extracted"
     fi
 
-    oracle_fix_libaio "$ic_dir"
+    oracle_fix_libaio
     oracle_register_ldconfig "$ic_dir"
     oracle_register_odbc "$ic_dir"
     oracle_verify "$ic_dir"
